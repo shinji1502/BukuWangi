@@ -1,0 +1,481 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  isSupabaseConfigured,
+  normalizePerfume,
+  normalizeTransaction,
+  supabase,
+  uploadPerfumePhoto,
+} from '../lib/supabase'
+import { compressImageForUpload } from '../lib/imageCompression'
+import type { Perfume, RealtimeStatus, Transaction } from '../types/database'
+
+export interface AddPerfumeInput {
+  name: string
+  costPerBottle: number
+  initialStock: number
+  photoFile: File | null
+}
+
+export interface RecordSaleInput {
+  perfume: Perfume
+  quantity: number
+  totalAmount: number
+  note?: string
+}
+
+export interface RecordRestockInput {
+  perfume: Perfume
+  quantity: number
+  costPerBottle: number
+  note?: string
+}
+
+export interface RecordExpenseInput {
+  amount: number
+  note: string
+}
+
+function sortPerfumes(items: Perfume[]): Perfume[] {
+  return [...items].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+  )
+}
+
+function sortTransactions(items: Transaction[]): Transaction[] {
+  return [...items].sort(
+    (a, b) =>
+      new Date(b.transaction_date).getTime() -
+      new Date(a.transaction_date).getTime(),
+  )
+}
+
+function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
+  const index = list.findIndex((existing) => existing.id === item.id)
+  if (index === -1) {
+    return [item, ...list]
+  }
+  const next = [...list]
+  next[index] = item
+  return next
+}
+
+export function useBukuWangiData() {
+  const [perfumes, setPerfumes] = useState<Perfume[]>([])
+  const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [loading, setLoading] = useState<boolean>(isSupabaseConfigured)
+  const [error, setError] = useState<string | null>(null)
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>(
+    isSupabaseConfigured ? 'connecting' : 'unconfigured',
+  )
+
+  const fetchAll = useCallback(async (silent = false) => {
+    if (!supabase) {
+      setLoading(false)
+      return
+    }
+    if (!silent) {
+      setLoading(true)
+    }
+    setError(null)
+
+    try {
+      const [perfumesRes, transactionsRes] = await Promise.all([
+        supabase
+          .from('perfumes')
+          .select('*')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('transactions')
+          .select('*')
+          .order('transaction_date', { ascending: false }),
+      ])
+
+      if (perfumesRes.error) {
+        throw new Error(`Gagal memuat data parfum: ${perfumesRes.error.message}`)
+      }
+      if (transactionsRes.error) {
+        throw new Error(
+          `Gagal memuat riwayat transaksi: ${transactionsRes.error.message}`,
+        )
+      }
+
+      setPerfumes(
+        sortPerfumes(
+          (perfumesRes.data ?? []).map((row) =>
+            normalizePerfume(row as Record<string, unknown>),
+          ),
+        ),
+      )
+      setTransactions(
+        sortTransactions(
+          (transactionsRes.data ?? []).map((row) =>
+            normalizeTransaction(row as Record<string, unknown>),
+          ),
+        ),
+      )
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Terjadi kesalahan saat memuat data dari Supabase.',
+      )
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!supabase) {
+      setRealtimeStatus('unconfigured')
+      setLoading(false)
+      return
+    }
+
+    void fetchAll(false)
+
+    setRealtimeStatus('connecting')
+    const channel = supabase
+      .channel('realtime-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'perfumes' },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const incoming = normalizePerfume(
+              payload.new as Record<string, unknown>,
+            )
+            setPerfumes((prev) => sortPerfumes(upsertById(prev, incoming)))
+          } else if (payload.eventType === 'DELETE') {
+            const deletedId = String(
+              (payload.old as Record<string, unknown>)?.id ?? '',
+            )
+            if (deletedId) {
+              setPerfumes((prev) => prev.filter((item) => item.id !== deletedId))
+            }
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'transactions' },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const incoming = normalizeTransaction(
+              payload.new as Record<string, unknown>,
+            )
+            setTransactions((prev) =>
+              sortTransactions(upsertById(prev, incoming)),
+            )
+          } else if (payload.eventType === 'DELETE') {
+            const deletedId = String(
+              (payload.old as Record<string, unknown>)?.id ?? '',
+            )
+            if (deletedId) {
+              setTransactions((prev) =>
+                prev.filter((item) => item.id !== deletedId),
+              )
+            }
+          }
+        },
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setRealtimeStatus('live')
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setRealtimeStatus('reconnecting')
+        } else if (status === 'CLOSED') {
+          setRealtimeStatus('disconnected')
+        }
+      })
+
+    const handleVisibilityOrOnline = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void fetchAll(true)
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityOrOnline)
+    window.addEventListener('online', handleVisibilityOrOnline)
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrOnline)
+      window.removeEventListener('online', handleVisibilityOrOnline)
+      void supabase?.removeChannel(channel)
+    }
+  }, [fetchAll])
+
+  const addPerfume = useCallback(async (input: AddPerfumeInput) => {
+    if (!supabase) {
+      throw new Error('Supabase belum dikonfigurasi.')
+    }
+
+    const cleanName = input.name.trim()
+    if (!cleanName) {
+      throw new Error('Nama parfum wajib diisi.')
+    }
+    if (input.costPerBottle < 0 || !Number.isFinite(input.costPerBottle)) {
+      throw new Error('Modal per botol tidak valid.')
+    }
+    if (input.initialStock < 1 || !Number.isInteger(input.initialStock)) {
+      throw new Error('Stok awal minimal 1 botol.')
+    }
+
+    let photoUrl: string | null = null
+    if (input.photoFile) {
+      const compressed = await compressImageForUpload(input.photoFile)
+      photoUrl = await uploadPerfumePhoto(compressed.blob, compressed.extension)
+    }
+
+    const { data: createdPerfumeRow, error: perfumeError } = await supabase
+      .from('perfumes')
+      .insert({
+        name: cleanName,
+        cost_per_bottle: input.costPerBottle,
+        initial_stock: input.initialStock,
+        current_stock: input.initialStock,
+        photo_url: photoUrl,
+      })
+      .select()
+      .single()
+
+    if (perfumeError || !createdPerfumeRow) {
+      throw new Error(
+        perfumeError?.message ?? 'Gagal menyimpan data parfum baru.',
+      )
+    }
+
+    const createdPerfume = normalizePerfume(
+      createdPerfumeRow as Record<string, unknown>,
+    )
+    setPerfumes((prev) => sortPerfumes(upsertById(prev, createdPerfume)))
+
+    const totalModal = input.initialStock * input.costPerBottle
+    const { data: createdTxRow, error: txError } = await supabase
+      .from('transactions')
+      .insert({
+        type: 'expense',
+        perfume_id: createdPerfume.id,
+        quantity: input.initialStock,
+        amount: totalModal,
+        cost_basis: 0,
+        note: `Modal awal — ${cleanName}`,
+      })
+      .select()
+      .single()
+
+    if (txError) {
+      throw new Error(
+        `Parfum tersimpan, tetapi gagal mencatat transaksi modal: ${txError.message}`,
+      )
+    }
+
+    if (createdTxRow) {
+      const createdTx = normalizeTransaction(
+        createdTxRow as Record<string, unknown>,
+      )
+      setTransactions((prev) => sortTransactions(upsertById(prev, createdTx)))
+    }
+  }, [])
+
+  const recordSale = useCallback(async (input: RecordSaleInput) => {
+    if (!supabase) {
+      throw new Error('Supabase belum dikonfigurasi.')
+    }
+
+    const { perfume, quantity, totalAmount, note } = input
+    if (quantity < 1 || !Number.isInteger(quantity)) {
+      throw new Error('Jumlah botol terjual minimal 1.')
+    }
+    if (quantity > perfume.current_stock) {
+      throw new Error(
+        `Stok tidak mencukupi. Sisa stok ${perfume.name} saat ini ${perfume.current_stock} botol.`,
+      )
+    }
+    if (totalAmount <= 0 || !Number.isFinite(totalAmount)) {
+      throw new Error('Harga jual harus lebih dari Rp0.')
+    }
+
+    const nextStock = perfume.current_stock - quantity
+    const costBasis = quantity * perfume.cost_per_bottle
+
+    const { data: updatedPerfumeRow, error: updateError } = await supabase
+      .from('perfumes')
+      .update({ current_stock: nextStock })
+      .eq('id', perfume.id)
+      .select()
+      .single()
+
+    if (updateError || !updatedPerfumeRow) {
+      throw new Error(
+        updateError?.message ?? 'Gagal memperbarui stok parfum.',
+      )
+    }
+
+    const updatedPerfume = normalizePerfume(
+      updatedPerfumeRow as Record<string, unknown>,
+    )
+    setPerfumes((prev) => sortPerfumes(upsertById(prev, updatedPerfume)))
+
+    const trimmedNote = note?.trim()
+    const finalNote = trimmedNote
+      ? `${perfume.name} — ${trimmedNote}`
+      : `Penjualan ${perfume.name}`
+
+    const { data: createdTxRow, error: txError } = await supabase
+      .from('transactions')
+      .insert({
+        type: 'income',
+        perfume_id: perfume.id,
+        quantity,
+        amount: totalAmount,
+        cost_basis: costBasis,
+        note: finalNote,
+      })
+      .select()
+      .single()
+
+    if (txError) {
+      throw new Error(
+        `Stok berhasil dikurangi, tetapi gagal mencatat pemasukan: ${txError.message}`,
+      )
+    }
+
+    if (createdTxRow) {
+      const createdTx = normalizeTransaction(
+        createdTxRow as Record<string, unknown>,
+      )
+      setTransactions((prev) => sortTransactions(upsertById(prev, createdTx)))
+    }
+  }, [])
+
+  const recordRestock = useCallback(async (input: RecordRestockInput) => {
+    if (!supabase) {
+      throw new Error('Supabase belum dikonfigurasi.')
+    }
+
+    const { perfume, quantity, costPerBottle, note } = input
+    if (quantity < 1 || !Number.isInteger(quantity)) {
+      throw new Error('Jumlah botol restock minimal 1.')
+    }
+    if (costPerBottle < 0 || !Number.isFinite(costPerBottle)) {
+      throw new Error('Modal per botol tidak valid.')
+    }
+
+    const nextStock = perfume.current_stock + quantity
+    const totalModal = quantity * costPerBottle
+
+    // Perbarui HPP rata-rata tertimbang apabila modal per botol restock berbeda
+    const nextCostPerBottle =
+      costPerBottle === perfume.cost_per_bottle
+        ? perfume.cost_per_bottle
+        : nextStock > 0
+          ? Math.round(
+              (perfume.current_stock * perfume.cost_per_bottle + totalModal) /
+                nextStock,
+            )
+          : costPerBottle
+
+    const { data: updatedPerfumeRow, error: updateError } = await supabase
+      .from('perfumes')
+      .update({
+        current_stock: nextStock,
+        cost_per_bottle: nextCostPerBottle,
+      })
+      .eq('id', perfume.id)
+      .select()
+      .single()
+
+    if (updateError || !updatedPerfumeRow) {
+      throw new Error(
+        updateError?.message ?? 'Gagal menambah stok parfum.',
+      )
+    }
+
+    const updatedPerfume = normalizePerfume(
+      updatedPerfumeRow as Record<string, unknown>,
+    )
+    setPerfumes((prev) => sortPerfumes(upsertById(prev, updatedPerfume)))
+
+    const trimmedNote = note?.trim()
+    const finalNote = trimmedNote
+      ? `Restock ${perfume.name} — ${trimmedNote}`
+      : `Restock ${perfume.name}`
+
+    const { data: createdTxRow, error: txError } = await supabase
+      .from('transactions')
+      .insert({
+        type: 'expense',
+        perfume_id: perfume.id,
+        quantity,
+        amount: totalModal,
+        cost_basis: 0,
+        note: finalNote,
+      })
+      .select()
+      .single()
+
+    if (txError) {
+      throw new Error(
+        `Stok berhasil ditambah, tetapi gagal mencatat pengeluaran modal: ${txError.message}`,
+      )
+    }
+
+    if (createdTxRow) {
+      const createdTx = normalizeTransaction(
+        createdTxRow as Record<string, unknown>,
+      )
+      setTransactions((prev) => sortTransactions(upsertById(prev, createdTx)))
+    }
+  }, [])
+
+  const recordExpense = useCallback(async (input: RecordExpenseInput) => {
+    if (!supabase) {
+      throw new Error('Supabase belum dikonfigurasi.')
+    }
+
+    const cleanNote = input.note.trim()
+    if (!cleanNote) {
+      throw new Error('Catatan keperluan pengeluaran wajib diisi.')
+    }
+    if (input.amount <= 0 || !Number.isFinite(input.amount)) {
+      throw new Error('Nominal pengeluaran harus lebih dari Rp0.')
+    }
+
+    const { data: createdTxRow, error: txError } = await supabase
+      .from('transactions')
+      .insert({
+        type: 'expense',
+        perfume_id: null,
+        quantity: 0,
+        amount: input.amount,
+        cost_basis: 0,
+        note: cleanNote,
+      })
+      .select()
+      .single()
+
+    if (txError || !createdTxRow) {
+      throw new Error(
+        txError?.message ?? 'Gagal menyimpan catatan pengeluaran.',
+      )
+    }
+
+    const createdTx = normalizeTransaction(
+      createdTxRow as Record<string, unknown>,
+    )
+    setTransactions((prev) => sortTransactions(upsertById(prev, createdTx)))
+  }, [])
+
+  return {
+    perfumes,
+    transactions,
+    loading,
+    error,
+    realtimeStatus,
+    refetch: () => fetchAll(false),
+    addPerfume,
+    recordSale,
+    recordRestock,
+    recordExpense,
+  }
+}

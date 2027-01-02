@@ -1,19 +1,36 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  loadDefaultPrices,
+  removeDefaultPriceFromStorage,
+  setDefaultPriceInStorage,
+} from '../lib/defaultPrices'
+import { getTransactionCategory } from '../lib/finance'
+import { compressImageForUpload } from '../lib/imageCompression'
+import {
   isSupabaseConfigured,
   normalizePerfume,
   normalizeTransaction,
   supabase,
   uploadPerfumePhoto,
 } from '../lib/supabase'
-import { compressImageForUpload } from '../lib/imageCompression'
 import type { Perfume, RealtimeStatus, Transaction } from '../types/database'
 
 export interface AddPerfumeInput {
   name: string
   costPerBottle: number
   initialStock: number
+  defaultSellingPrice?: number | null
   photoFile: File | null
+}
+
+export interface UpdatePerfumeInput {
+  perfume: Perfume
+  name: string
+  costPerBottle: number
+  currentStock: number
+  defaultSellingPrice: number | null
+  photoFile: File | null
+  removePhoto?: boolean
 }
 
 export interface RecordSaleInput {
@@ -33,6 +50,20 @@ export interface RecordRestockInput {
 export interface RecordExpenseInput {
   amount: number
   note: string
+}
+
+export interface UpdateTransactionInput {
+  transaction: Transaction
+  amount: number
+  quantity: number
+  note: string
+  transactionDateIso: string
+  adjustStock: boolean
+}
+
+export interface DeleteTransactionInput {
+  transaction: Transaction
+  adjustStock: boolean
 }
 
 function sortPerfumes(items: Perfume[]): Perfume[] {
@@ -62,11 +93,22 @@ function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
 export function useBukuWangiData() {
   const [perfumes, setPerfumes] = useState<Perfume[]>([])
   const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [defaultPrices, setDefaultPrices] = useState<Record<string, number>>(() =>
+    loadDefaultPrices(),
+  )
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured)
   const [error, setError] = useState<string | null>(null)
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>(
     isSupabaseConfigured ? 'connecting' : 'unconfigured',
   )
+
+  useEffect(() => {
+    const handleStorage = () => {
+      setDefaultPrices(loadDefaultPrices())
+    }
+    window.addEventListener('storage', handleStorage)
+    return () => window.removeEventListener('storage', handleStorage)
+  }, [])
 
   const fetchAll = useCallback(async (silent = false) => {
     if (!supabase) {
@@ -249,6 +291,16 @@ export function useBukuWangiData() {
     )
     setPerfumes((prev) => sortPerfumes(upsertById(prev, createdPerfume)))
 
+    if (
+      input.defaultSellingPrice !== undefined &&
+      input.defaultSellingPrice !== null &&
+      input.defaultSellingPrice > 0
+    ) {
+      setDefaultPrices(
+        setDefaultPriceInStorage(createdPerfume.id, input.defaultSellingPrice),
+      )
+    }
+
     const totalModal = input.initialStock * input.costPerBottle
     const { data: createdTxRow, error: txError } = await supabase
       .from('transactions')
@@ -275,6 +327,60 @@ export function useBukuWangiData() {
       )
       setTransactions((prev) => sortTransactions(upsertById(prev, createdTx)))
     }
+  }, [])
+
+  const updatePerfume = useCallback(async (input: UpdatePerfumeInput) => {
+    if (!supabase) {
+      throw new Error('Supabase belum dikonfigurasi.')
+    }
+
+    const cleanName = input.name.trim()
+    if (!cleanName) {
+      throw new Error('Nama parfum wajib diisi.')
+    }
+    if (input.costPerBottle < 0 || !Number.isFinite(input.costPerBottle)) {
+      throw new Error('Modal per botol tidak valid.')
+    }
+    if (input.currentStock < 0 || !Number.isInteger(input.currentStock)) {
+      throw new Error('Jumlah stok tidak boleh negatif.')
+    }
+
+    let nextPhotoUrl = input.perfume.photo_url
+    if (input.photoFile) {
+      const compressed = await compressImageForUpload(input.photoFile)
+      nextPhotoUrl = await uploadPerfumePhoto(
+        compressed.blob,
+        compressed.extension,
+      )
+    } else if (input.removePhoto) {
+      nextPhotoUrl = null
+    }
+
+    const { data: updatedPerfumeRow, error: updateError } = await supabase
+      .from('perfumes')
+      .update({
+        name: cleanName,
+        cost_per_bottle: input.costPerBottle,
+        current_stock: input.currentStock,
+        photo_url: nextPhotoUrl,
+      })
+      .eq('id', input.perfume.id)
+      .select()
+      .single()
+
+    if (updateError || !updatedPerfumeRow) {
+      throw new Error(
+        updateError?.message ?? 'Gagal memperbarui data parfum.',
+      )
+    }
+
+    const updatedPerfume = normalizePerfume(
+      updatedPerfumeRow as Record<string, unknown>,
+    )
+    setPerfumes((prev) => sortPerfumes(upsertById(prev, updatedPerfume)))
+    setDefaultPrices(
+      setDefaultPriceInStorage(updatedPerfume.id, input.defaultSellingPrice),
+    )
   }, [])
 
   const recordSale = useCallback(async (input: RecordSaleInput) => {
@@ -483,19 +589,205 @@ export function useBukuWangiData() {
     }
 
     setPerfumes((prev) => prev.filter((item) => item.id !== perfume.id))
+    setDefaultPrices(removeDefaultPriceFromStorage(perfume.id))
   }, [])
+
+  const updateTransaction = useCallback(
+    async (input: UpdateTransactionInput) => {
+      if (!supabase) {
+        throw new Error('Supabase belum dikonfigurasi.')
+      }
+
+      const {
+        transaction,
+        amount,
+        quantity,
+        note,
+        transactionDateIso,
+        adjustStock,
+      } = input
+
+      if (amount <= 0 || !Number.isFinite(amount)) {
+        throw new Error('Nominal transaksi harus lebih dari Rp0.')
+      }
+      const cleanNote = note.trim()
+      if (!cleanNote) {
+        throw new Error('Catatan transaksi wajib diisi.')
+      }
+
+      const category = getTransactionCategory(transaction)
+      const isOperational = category === 'Pengeluaran'
+      const nextQuantity = isOperational ? 0 : quantity
+
+      if (!isOperational && (nextQuantity < 1 || !Number.isInteger(nextQuantity))) {
+        throw new Error('Jumlah botol minimal 1.')
+      }
+
+      const parsedDate = new Date(transactionDateIso)
+      if (Number.isNaN(parsedDate.getTime())) {
+        throw new Error('Tanggal transaksi tidak valid.')
+      }
+
+      const linkedPerfume = transaction.perfume_id
+        ? (perfumes.find((p) => p.id === transaction.perfume_id) ?? null)
+        : null
+
+      const quantityDelta = nextQuantity - transaction.quantity
+
+      // Hitung ulang cost_basis proporsional untuk transaksi penjualan apabila jumlah botol berubah
+      let nextCostBasis = transaction.cost_basis
+      if (transaction.type === 'income') {
+        const unitCost =
+          transaction.quantity > 0 && transaction.cost_basis > 0
+            ? transaction.cost_basis / transaction.quantity
+            : linkedPerfume
+              ? linkedPerfume.cost_per_bottle
+              : 0
+        nextCostBasis = Math.round(unitCost * nextQuantity)
+      }
+
+      // Sesuaikan stok parfum terkait bila diminta dan jumlah berubah
+      if (adjustStock && linkedPerfume && quantityDelta !== 0) {
+        let nextStock = linkedPerfume.current_stock
+        if (category === 'Penjualan') {
+          // Penjualan bertambah -> stok berkurang; penjualan berkurang -> stok bertambah
+          nextStock = linkedPerfume.current_stock - quantityDelta
+          if (nextStock < 0) {
+            throw new Error(
+              `Stok ${linkedPerfume.name} tidak mencukupi (tersisa ${linkedPerfume.current_stock} botol).`,
+            )
+          }
+        } else if (category === 'Modal') {
+          nextStock = Math.max(0, linkedPerfume.current_stock + quantityDelta)
+        }
+
+        const { data: updatedPerfumeRow, error: stockErr } = await supabase
+          .from('perfumes')
+          .update({ current_stock: nextStock })
+          .eq('id', linkedPerfume.id)
+          .select()
+          .single()
+
+        if (stockErr || !updatedPerfumeRow) {
+          throw new Error(
+            stockErr?.message ?? 'Gagal memperbarui stok parfum terkait.',
+          )
+        }
+
+        const updatedPerfume = normalizePerfume(
+          updatedPerfumeRow as Record<string, unknown>,
+        )
+        setPerfumes((prev) => sortPerfumes(upsertById(prev, updatedPerfume)))
+      }
+
+      const { data: updatedTxRow, error: txError } = await supabase
+        .from('transactions')
+        .update({
+          amount,
+          quantity: nextQuantity,
+          cost_basis: nextCostBasis,
+          note: cleanNote,
+          transaction_date: parsedDate.toISOString(),
+        })
+        .eq('id', transaction.id)
+        .select()
+        .single()
+
+      if (txError || !updatedTxRow) {
+        throw new Error(
+          txError?.message ?? 'Gagal memperbarui data transaksi.',
+        )
+      }
+
+      const updatedTx = normalizeTransaction(
+        updatedTxRow as Record<string, unknown>,
+      )
+      setTransactions((prev) => sortTransactions(upsertById(prev, updatedTx)))
+    },
+    [perfumes],
+  )
+
+  const deleteTransaction = useCallback(
+    async (input: DeleteTransactionInput) => {
+      if (!supabase) {
+        throw new Error('Supabase belum dikonfigurasi.')
+      }
+
+      const { transaction, adjustStock } = input
+      const category = getTransactionCategory(transaction)
+      const linkedPerfume = transaction.perfume_id
+        ? (perfumes.find((p) => p.id === transaction.perfume_id) ?? null)
+        : null
+
+      const { error: deleteError } = await supabase
+        .from('transactions')
+        .delete()
+        .eq('id', transaction.id)
+
+      if (deleteError) {
+        throw new Error(
+          deleteError.message ?? 'Gagal menghapus transaksi dari database.',
+        )
+      }
+
+      setTransactions((prev) =>
+        prev.filter((item) => item.id !== transaction.id),
+      )
+
+      if (adjustStock && linkedPerfume && transaction.quantity > 0) {
+        let nextStock = linkedPerfume.current_stock
+        if (category === 'Penjualan') {
+          nextStock = linkedPerfume.current_stock + transaction.quantity
+        } else if (category === 'Modal') {
+          nextStock = Math.max(
+            0,
+            linkedPerfume.current_stock - transaction.quantity,
+          )
+        }
+
+        if (nextStock !== linkedPerfume.current_stock) {
+          const { data: updatedPerfumeRow, error: stockErr } = await supabase
+            .from('perfumes')
+            .update({ current_stock: nextStock })
+            .eq('id', linkedPerfume.id)
+            .select()
+            .single()
+
+          if (stockErr) {
+            throw new Error(
+              `Transaksi terhapus, tetapi gagal menyesuaikan stok parfum: ${stockErr.message}`,
+            )
+          }
+
+          if (updatedPerfumeRow) {
+            const updatedPerfume = normalizePerfume(
+              updatedPerfumeRow as Record<string, unknown>,
+            )
+            setPerfumes((prev) =>
+              sortPerfumes(upsertById(prev, updatedPerfume)),
+            )
+          }
+        }
+      }
+    },
+    [perfumes],
+  )
 
   return {
     perfumes,
     transactions,
+    defaultPrices,
     loading,
     error,
     realtimeStatus,
     refetch: () => fetchAll(false),
     addPerfume,
+    updatePerfume,
     recordSale,
     recordRestock,
     recordExpense,
     deletePerfume,
+    updateTransaction,
+    deleteTransaction,
   }
 }

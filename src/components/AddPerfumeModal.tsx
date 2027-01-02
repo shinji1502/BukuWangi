@@ -23,6 +23,7 @@ export function AddPerfumeModal({
   const [name, setName] = useState('')
   const [costText, setCostText] = useState('')
   const [stockText, setStockText] = useState('')
+  const [sellingPriceText, setSellingPriceText] = useState('')
   const [photoFile, setPhotoFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -45,6 +46,7 @@ export function AddPerfumeModal({
     setName('')
     setCostText('')
     setStockText('')
+    setSellingPriceText('')
     setPhotoFile(null)
     setError(null)
   }
@@ -88,12 +90,15 @@ export function AddPerfumeModal({
       return
     }
 
+    const parsedSellingPrice = parseRupiahInput(sellingPriceText)
+
     setSubmitting(true)
     try {
       await onSubmit({
         name: name.trim(),
         costPerBottle,
         initialStock,
+        defaultSellingPrice: parsedSellingPrice > 0 ? parsedSellingPrice : null,
         photoFile,
       })
       resetForm()
@@ -262,6 +267,37 @@ export function AddPerfumeModal({
               className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#E5E5E0] bg-[#FFFFFF] px-3.5 text-sm text-[#18181B] tabular-nums placeholder:text-[#A1A1AA] focus:border-[#18181B] focus:outline-none"
             />
           </div>
+        </div>
+
+        {/* Harga Jual Default */}
+        <div>
+          <label
+            htmlFor="perfume-selling-price"
+            className="block text-xs font-semibold uppercase tracking-wider text-[#71717A]"
+          >
+            Harga Jual Default / Botol (Opsional)
+          </label>
+          <div className="relative mt-1.5">
+            <span className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-sm text-[#71717A]">
+              Rp
+            </span>
+            <input
+              id="perfume-selling-price"
+              type="text"
+              inputMode="numeric"
+              placeholder="Contoh: 300.000"
+              value={sellingPriceText}
+              onChange={(e) =>
+                setSellingPriceText(formatNumericInput(e.target.value))
+              }
+              disabled={submitting}
+              className="min-h-[44px] w-full rounded-lg border border-[#E5E5E0] bg-[#FFFFFF] pl-10 pr-3.5 text-sm text-[#18181B] tabular-nums placeholder:text-[#A1A1AA] focus:border-[#18181B] focus:outline-none"
+            />
+          </div>
+          <p className="mt-1 text-[11px] text-[#71717A]">
+            Otomatis terisi saat mencatat penjualan, tetap bisa diubah bila ada
+            diskon.
+          </p>
         </div>
 
         {/* Ringkasan Modal Otomatis */}

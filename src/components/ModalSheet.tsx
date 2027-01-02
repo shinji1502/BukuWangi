@@ -72,7 +72,7 @@ export function ModalSheet({
           </button>
         </div>
 
-        <div className="overflow-y-auto px-5 py-4 pb-safe">{children}</div>
+        <div className="overflow-y-auto px-5 pt-5 pb-modal-safe">{children}</div>
       </div>
     </div>
   )

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { BarChart3, Package, Wallet } from 'lucide-react'
+import { BarChart3, Lock, Package, ShieldCheck, Wallet } from 'lucide-react'
 import type { ActiveTab, RealtimeStatus } from '../types/database'
 import { LiveSyncBadge } from './LiveSyncBadge'
 
@@ -7,6 +7,9 @@ interface LayoutShellProps {
   activeTab: ActiveTab
   onSelectTab: (tab: ActiveTab) => void
   realtimeStatus: RealtimeStatus
+  pinEnabled: boolean
+  onOpenPinSettings: () => void
+  onLockNow: () => void
   children: ReactNode
 }
 
@@ -40,6 +43,9 @@ export function LayoutShell({
   activeTab,
   onSelectTab,
   realtimeStatus,
+  pinEnabled,
+  onOpenPinSettings,
+  onLockNow,
   children,
 }: LayoutShellProps) {
   return (
@@ -79,8 +85,34 @@ export function LayoutShell({
           })}
         </nav>
 
-        <div className="border-t border-[#E5E5E0] px-5 py-4">
-          <div className="flex items-center justify-between">
+        <div className="space-y-3 border-t border-[#E5E5E0] px-4 py-4">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenPinSettings}
+              className="flex min-h-[38px] flex-1 items-center gap-2 rounded-lg border border-[#E5E5E0] bg-[#FAF9F6] px-3 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#F0EFE9]"
+            >
+              {pinEnabled ? (
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#15803D]" />
+              ) : (
+                <Lock className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
+              )}
+              <span>{pinEnabled ? 'PIN Aktif' : 'Atur Kunci PIN'}</span>
+            </button>
+            {pinEnabled && (
+              <button
+                type="button"
+                onClick={onLockNow}
+                title="Kunci layar sekarang"
+                aria-label="Kunci layar sekarang"
+                className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg border border-[#E5E5E0] bg-[#FFFFFF] text-[#18181B] transition-colors hover:bg-[#FAF9F6]"
+              >
+                <Lock className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between px-1">
             <span className="text-xs text-[#71717A]">Sinkronisasi</span>
             <LiveSyncBadge status={realtimeStatus} />
           </div>
@@ -95,7 +127,21 @@ export function LayoutShell({
           </span>
           <span className="text-[11px] text-[#71717A]">Parfum</span>
         </div>
-        <LiveSyncBadge status={realtimeStatus} />
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenPinSettings}
+            aria-label={pinEnabled ? 'Pengaturan Kunci PIN (Aktif)' : 'Atur Kunci PIN'}
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E5E0] bg-[#FFFFFF] text-[#18181B]"
+          >
+            {pinEnabled ? (
+              <ShieldCheck className="h-4 w-4 text-[#15803D]" />
+            ) : (
+              <Lock className="h-4 w-4 text-[#71717A]" />
+            )}
+          </button>
+          <LiveSyncBadge status={realtimeStatus} />
+        </div>
       </header>
 
       {/* Main Content Area */}

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ArcElement,
   BarElement,
@@ -10,10 +10,21 @@ import {
   type ChartOptions,
 } from 'chart.js'
 import { Bar, Doughnut } from 'react-chartjs-2'
-import { ArrowDownLeft, ArrowUpRight, Package, TrendingUp } from 'lucide-react'
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Award,
+  Package,
+  TrendingUp,
+} from 'lucide-react'
 import {
   computeFinancialSummary,
   computeMonthlyCashflow,
+  computeTopPerfumes,
+  filterTransactionsByPeriod,
+  getAvailableMonthOptions,
+  getPeriodLabel,
+  type PeriodFilterValue,
 } from '../lib/finance'
 import {
   formatNumber,
@@ -22,6 +33,7 @@ import {
 } from '../lib/format'
 import type { Perfume, RealtimeStatus, Transaction } from '../types/database'
 import { LiveSyncBadge } from './LiveSyncBadge'
+import { PeriodFilterBar } from './PeriodFilterBar'
 
 ChartJS.register(
   ArcElement,
@@ -38,16 +50,36 @@ interface DashboardTabProps {
   realtimeStatus: RealtimeStatus
 }
 
-const FONT_FAMILY = '"Plus Jakarta Sans", Inter, ui-sans-serif, system-ui, sans-serif'
+const FONT_FAMILY =
+  '"Plus Jakarta Sans", Inter, ui-sans-serif, system-ui, sans-serif'
 
 export function DashboardTab({
   perfumes,
   transactions,
   realtimeStatus,
 }: DashboardTabProps) {
+  const [period, setPeriod] = useState<PeriodFilterValue>('all')
+
+  const monthOptions = useMemo(
+    () => getAvailableMonthOptions(transactions),
+    [transactions],
+  )
+
+  const periodTransactions = useMemo(
+    () => filterTransactionsByPeriod(transactions, period),
+    [transactions, period],
+  )
+
+  const periodLabel = getPeriodLabel(period)
+
   const summary = useMemo(
-    () => computeFinancialSummary(perfumes, transactions),
-    [perfumes, transactions],
+    () => computeFinancialSummary(perfumes, periodTransactions),
+    [perfumes, periodTransactions],
+  )
+
+  const topPerfumes = useMemo(
+    () => computeTopPerfumes(perfumes, periodTransactions, 5),
+    [perfumes, periodTransactions],
   )
 
   const monthlyCashflow = useMemo(
@@ -94,7 +126,8 @@ export function DashboardTab({
           padding: 10,
           cornerRadius: 8,
           callbacks: {
-            label: (ctx) => ` ${ctx.label}: ${formatRupiah(Number(ctx.raw ?? 0))}`,
+            label: (ctx) =>
+              ` ${ctx.label}: ${formatRupiah(Number(ctx.raw ?? 0))}`,
           },
         },
       },
@@ -191,26 +224,40 @@ export function DashboardTab({
   const expenseShare =
     donutTotal > 0 ? Math.round((summary.totalExpense / donutTotal) * 100) : 0
 
+  const topMaxSold = topPerfumes[0]?.soldBottles ?? 1
+
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-[#18181B] md:text-2xl">
-            Ringkasan
-          </h1>
-          <p className="mt-1 text-sm text-[#71717A]">
-            Pantau laba, arus kas, dan pergerakan stok parfum secara realtime.
-          </p>
+      {/* Header & Filter Periode */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-[#18181B] md:text-2xl">
+              Ringkasan
+            </h1>
+            <p className="mt-1 text-sm text-[#71717A]">
+              Pantau laba, arus kas, dan pergerakan stok parfum ·{' '}
+              <span className="font-medium text-[#18181B]">{periodLabel}</span>
+            </p>
+          </div>
+          <div className="hidden md:block">
+            <LiveSyncBadge status={realtimeStatus} />
+          </div>
         </div>
-        <div className="hidden md:block">
-          <LiveSyncBadge status={realtimeStatus} />
-        </div>
+
+        <PeriodFilterBar
+          value={period}
+          onChange={setPeriod}
+          monthOptions={monthOptions}
+        />
       </div>
 
       {/* KPI Grid (2 columns on tablet/desktop, 1 column on mobile) */}
-      <section aria-label="Ringkasan angka keuangan" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        {/* Highlight utama: Laba Bersih */}
+      <section
+        aria-label="Ringkasan angka keuangan"
+        className="grid grid-cols-1 gap-4 sm:grid-cols-2"
+      >
+        {/* Highlight utama: Laba Bersih Setelah Operasional */}
         <article className="rounded-xl border border-[#E5E5E0] bg-[#FFFFFF] p-5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-[#71717A]">
@@ -224,7 +271,7 @@ export function DashboardTab({
               }`}
             >
               <TrendingUp className="h-3.5 w-3.5" />
-              <span>Laba Riil</span>
+              <span>Setelah Operasional</span>
             </span>
           </div>
 
@@ -236,16 +283,29 @@ export function DashboardTab({
             {formatRupiah(summary.netProfit)}
           </p>
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E5E0] pt-3 text-xs">
-            <span className="text-[#71717A]">Selisih kas bersih</span>
-            <span
-              className={`font-semibold tabular-nums ${
-                summary.netCashflow >= 0 ? 'text-[#15803D]' : 'text-[#B91C1C]'
-              }`}
-            >
-              {summary.netCashflow > 0 ? '+' : ''}
-              {formatRupiah(summary.netCashflow)}
-            </span>
+          <div className="mt-3 space-y-1 border-t border-[#E5E5E0] pt-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[#71717A]">
+                Laba jual (sebelum ops)
+              </span>
+              <span className="font-medium text-[#18181B] tabular-nums">
+                {formatRupiah(summary.grossProfit)}
+                {summary.totalOperationalExpense > 0
+                  ? ` − ${formatRupiah(summary.totalOperationalExpense)}`
+                  : ''}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[#71717A]">Selisih kas bersih</span>
+              <span
+                className={`font-semibold tabular-nums ${
+                  summary.netCashflow >= 0 ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                }`}
+              >
+                {summary.netCashflow > 0 ? '+' : ''}
+                {formatRupiah(summary.netCashflow)}
+              </span>
+            </div>
           </div>
         </article>
 
@@ -289,8 +349,9 @@ export function DashboardTab({
             {formatRupiah(summary.totalExpense)}
           </p>
 
-          <div className="mt-3 border-t border-[#E5E5E0] pt-3 text-xs text-[#71717A]">
-            Termasuk modal stok parfum &amp; pengeluaran operasional
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E5E0] pt-3 text-xs text-[#71717A] tabular-nums">
+            <span>Modal stok: {formatRupiah(summary.totalCapitalExpense)}</span>
+            <span>Ops: {formatRupiah(summary.totalOperationalExpense)}</span>
           </div>
         </article>
 
@@ -302,13 +363,17 @@ export function DashboardTab({
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-[#E5E5E0] bg-[#FAF9F6] px-2.5 py-0.5 text-xs font-medium text-[#18181B]">
               <Package className="h-3.5 w-3.5" />
-              <span className="tabular-nums">{formatNumber(perfumes.length)} varian</span>
+              <span className="tabular-nums">
+                {formatNumber(perfumes.length)} varian
+              </span>
             </span>
           </div>
 
           <div className="mt-3 grid grid-cols-2 gap-4">
             <div>
-              <span className="block text-xs text-[#71717A]">Botol Terjual</span>
+              <span className="block text-xs text-[#71717A]">
+                Botol Terjual
+              </span>
               <p className="mt-0.5 text-2xl font-bold tracking-tight text-[#18181B] tabular-nums md:text-3xl">
                 {formatNumber(summary.totalSoldBottles)}
               </p>
@@ -322,13 +387,18 @@ export function DashboardTab({
           </div>
 
           <div className="mt-3 border-t border-[#E5E5E0] pt-3 text-xs text-[#71717A]">
-            Total inventaris aktif di seluruh varian parfum
+            {period === 'all'
+              ? 'Total inventaris aktif di seluruh varian parfum'
+              : `Terjual pada ${periodLabel} · Sisa stok saat ini`}
           </div>
         </article>
       </section>
 
       {/* Charts Section (2 Charts) */}
-      <section aria-label="Visualisasi grafik keuangan" className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <section
+        aria-label="Visualisasi grafik keuangan"
+        className="grid grid-cols-1 gap-4 lg:grid-cols-12"
+      >
         {/* Donut Chart: Total Modal vs Laba */}
         <article className="flex flex-col rounded-xl border border-[#E5E5E0] bg-[#FFFFFF] p-5 lg:col-span-5">
           <div>
@@ -336,7 +406,7 @@ export function DashboardTab({
               Proporsi Modal vs Laba
             </h2>
             <p className="mt-0.5 text-xs text-[#71717A]">
-              Perbandingan total modal/pengeluaran terhadap laba bersih
+              Perbandingan pengeluaran terhadap laba bersih ({periodLabel})
             </p>
           </div>
 
@@ -350,7 +420,9 @@ export function DashboardTab({
                   </span>
                   <span
                     className={`mt-0.5 text-sm font-bold tabular-nums ${
-                      summary.netProfit >= 0 ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                      summary.netProfit >= 0
+                        ? 'text-[#15803D]'
+                        : 'text-[#B91C1C]'
                     }`}
                   >
                     {formatRupiahCompact(summary.netProfit)}
@@ -442,9 +514,121 @@ export function DashboardTab({
                 Belum ada arus kas bulanan
               </p>
               <p className="mt-1 text-xs text-[#71717A]">
-                Grafik batang pemasukan dan pengeluaran akan muncul otomatis saat transaksi tercatat.
+                Grafik batang pemasukan dan pengeluaran akan muncul otomatis
+                saat transaksi tercatat.
               </p>
             </div>
+          )}
+        </article>
+      </section>
+
+      {/* Parfum Terlaris */}
+      <section aria-label="Parfum terlaris">
+        <article className="rounded-xl border border-[#E5E5E0] bg-[#FFFFFF] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Award className="h-4 w-4 text-[#18181B]" />
+              <div>
+                <h2 className="text-base font-semibold tracking-tight text-[#18181B]">
+                  Parfum Terlaris
+                </h2>
+                <p className="text-xs text-[#71717A]">
+                  Top 5 varian dengan penjualan terbanyak ({periodLabel})
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {topPerfumes.length === 0 ? (
+            <div className="mt-4 rounded-lg border border-dashed border-[#E5E5E0] bg-[#FAF9F6] px-4 py-10 text-center">
+              <p className="text-sm font-medium text-[#18181B]">
+                Belum ada data penjualan pada periode ini
+              </p>
+              <p className="mt-1 text-xs text-[#71717A]">
+                Catat penjualan di tab Stok Parfum untuk melihat peringkat
+                varian terlaris.
+              </p>
+            </div>
+          ) : (
+            <ol className="mt-4 divide-y divide-[#E5E5E0]">
+              {topPerfumes.map((item, idx) => {
+                const barPercent = Math.max(
+                  8,
+                  Math.round((item.soldBottles / topMaxSold) * 100),
+                )
+                return (
+                  <li
+                    key={item.key}
+                    className="flex items-center gap-3 py-3.5 first:pt-1 last:pb-1"
+                  >
+                    <span
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold tabular-nums ${
+                        idx === 0
+                          ? 'bg-[#18181B] text-white'
+                          : 'border border-[#E5E5E0] bg-[#FAF9F6] text-[#71717A]'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+
+                    {item.photoUrl ? (
+                      <img
+                        src={item.photoUrl}
+                        alt={item.name}
+                        className="h-10 w-10 shrink-0 rounded-lg border border-[#E5E5E0] object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#E5E5E0] bg-[#FAF9F6] text-[#A1A1AA]">
+                        <Package className="h-4 w-4" />
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-[#18181B]">
+                          {item.name}
+                        </span>
+                        {item.currentStock !== null ? (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                              item.currentStock <= 0
+                                ? 'bg-[#FEF2F2] text-[#B91C1C]'
+                                : item.currentStock <= 3
+                                  ? 'bg-[#FEF2F2] text-[#B91C1C]'
+                                  : 'bg-[#F0FDF4] text-[#15803D]'
+                            }`}
+                          >
+                            {item.currentStock <= 0
+                              ? 'Stok Habis'
+                              : `Sisa ${formatNumber(item.currentStock)}`}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-[#FAF9F6] px-2 py-0.5 text-[10px] font-medium text-[#71717A]">
+                            Diarsipkan
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#F0EFE9]">
+                        <div
+                          className="h-full rounded-full bg-[#18181B]"
+                          style={{ width: `${barPercent}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 text-right tabular-nums">
+                      <p className="text-sm font-bold text-[#18181B]">
+                        {formatNumber(item.soldBottles)} botol
+                      </p>
+                      <p className="text-xs text-[#15803D]">
+                        {formatRupiah(item.revenue)}
+                      </p>
+                    </div>
+                  </li>
+                )
+              })}
+            </ol>
           )}
         </article>
       </section>

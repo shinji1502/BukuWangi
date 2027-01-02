@@ -3,33 +3,63 @@ import { AlertCircle, RefreshCw } from 'lucide-react'
 import { CashflowTab } from './components/CashflowTab'
 import { DashboardTab } from './components/DashboardTab'
 import { LayoutShell } from './components/LayoutShell'
+import { PinLockScreen } from './components/PinLockScreen'
+import { PinSettingsModal } from './components/PinSettingsModal'
 import { SetupNotice } from './components/SetupNotice'
 import { StockTab } from './components/StockTab'
 import { useBukuWangiData } from './hooks/useBukuWangiData'
+import {
+  hasPinConfigured,
+  isSessionUnlocked,
+  lockSession,
+} from './lib/pinLock'
 import { isSupabaseConfigured } from './lib/supabase'
 import type { ActiveTab } from './types/database'
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard')
+  const [pinEnabled, setPinEnabled] = useState<boolean>(() =>
+    hasPinConfigured(),
+  )
+  const [locked, setLocked] = useState<boolean>(() => !isSessionUnlocked())
+  const [pinSettingsOpen, setPinSettingsOpen] = useState(false)
+
   const {
     perfumes,
     transactions,
+    defaultPrices,
     loading,
     error,
     realtimeStatus,
     refetch,
     addPerfume,
+    updatePerfume,
     recordSale,
     recordRestock,
     recordExpense,
     deletePerfume,
+    updateTransaction,
+    deleteTransaction,
   } = useBukuWangiData()
+
+  const handleLockNow = () => {
+    if (!hasPinConfigured()) return
+    lockSession()
+    setLocked(true)
+  }
+
+  if (locked) {
+    return <PinLockScreen onUnlock={() => setLocked(false)} />
+  }
 
   return (
     <LayoutShell
       activeTab={activeTab}
       onSelectTab={setActiveTab}
       realtimeStatus={realtimeStatus}
+      pinEnabled={pinEnabled}
+      onOpenPinSettings={() => setPinSettingsOpen(true)}
+      onLockNow={handleLockNow}
     >
       <div className="space-y-5">
         {!isSupabaseConfigured && <SetupNotice />}
@@ -78,8 +108,10 @@ export default function App() {
               <StockTab
                 perfumes={perfumes}
                 transactions={transactions}
+                defaultPrices={defaultPrices}
                 canWrite={isSupabaseConfigured}
                 onAddPerfume={addPerfume}
+                onUpdatePerfume={updatePerfume}
                 onRecordSale={recordSale}
                 onRecordRestock={recordRestock}
                 onDeletePerfume={deletePerfume}
@@ -88,14 +120,24 @@ export default function App() {
 
             {activeTab === 'cashflow' && (
               <CashflowTab
+                perfumes={perfumes}
                 transactions={transactions}
                 canWrite={isSupabaseConfigured}
                 onRecordExpense={recordExpense}
+                onUpdateTransaction={updateTransaction}
+                onDeleteTransaction={deleteTransaction}
               />
             )}
           </>
         )}
       </div>
+
+      <PinSettingsModal
+        open={pinSettingsOpen}
+        onClose={() => setPinSettingsOpen(false)}
+        onPinStateChange={() => setPinEnabled(hasPinConfigured())}
+        onLockNow={handleLockNow}
+      />
     </LayoutShell>
   )
 }

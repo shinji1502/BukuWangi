@@ -47,6 +47,16 @@ export function formatDateTime(isoString: string): string {
   return dateTimeFormatter.format(date)
 }
 
+/**
+ * Mengubah ISO string menjadi format input datetime-local (YYYY-MM-DDTHH:mm) sesuai zona waktu lokal.
+ */
+export function toDateTimeLocalValue(isoString: string): string {
+  const date = new Date(isoString)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`

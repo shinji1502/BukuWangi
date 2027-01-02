@@ -12,12 +12,16 @@ import { ModalSheet } from './ModalSheet'
 
 interface RecordSaleModalProps {
   perfume: Perfume | null
+  suggestedUnitPrice: number | null
+  suggestedPriceSource: 'default' | 'last_sale' | null
   onClose: () => void
   onSubmit: (input: RecordSaleInput) => Promise<void>
 }
 
 export function RecordSaleModal({
   perfume,
+  suggestedUnitPrice,
+  suggestedPriceSource,
   onClose,
   onSubmit,
 }: RecordSaleModalProps) {
@@ -32,11 +36,15 @@ export function RecordSaleModal({
     if (perfume) {
       setQuantity(1)
       setPriceMode('per_bottle')
-      setPriceText('')
+      setPriceText(
+        suggestedUnitPrice && suggestedUnitPrice > 0
+          ? formatNumericInput(String(Math.round(suggestedUnitPrice)))
+          : '',
+      )
       setNote('')
       setError(null)
     }
-  }, [perfume])
+  }, [perfume, suggestedUnitPrice])
 
   if (!perfume) return null
 
@@ -194,6 +202,13 @@ export function RecordSaleModal({
               className="min-h-[44px] w-full rounded-lg border border-[#E5E5E0] bg-[#FFFFFF] pl-10 pr-3.5 text-sm text-[#18181B] tabular-nums placeholder:text-[#A1A1AA] focus:border-[#18181B] focus:outline-none"
             />
           </div>
+          {suggestedUnitPrice && suggestedUnitPrice > 0 && suggestedPriceSource && (
+            <p className="mt-1 text-[11px] text-[#71717A] tabular-nums">
+              {suggestedPriceSource === 'default'
+                ? `Terisi otomatis dari harga jual default (${formatRupiah(suggestedUnitPrice)}/botol).`
+                : `Terisi otomatis dari harga jual terakhir (${formatRupiah(suggestedUnitPrice)}/botol).`}
+            </p>
+          )}
         </div>
 
         {/* Catatan Singkat */}

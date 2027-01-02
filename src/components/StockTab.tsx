@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { ImageOff, Package, Plus, ShoppingBag } from 'lucide-react'
+import { ImageOff, Package, Plus, ShoppingBag, Trash2 } from 'lucide-react'
 import type {
   AddPerfumeInput,
   RecordRestockInput,
@@ -9,6 +9,7 @@ import { computeSoldByPerfume } from '../lib/finance'
 import { formatNumber, formatRupiah } from '../lib/format'
 import type { Perfume, Transaction } from '../types/database'
 import { AddPerfumeModal } from './AddPerfumeModal'
+import { DeletePerfumeModal } from './DeletePerfumeModal'
 import { RecordSaleModal } from './RecordSaleModal'
 import { RestockModal } from './RestockModal'
 
@@ -19,6 +20,7 @@ interface StockTabProps {
   onAddPerfume: (input: AddPerfumeInput) => Promise<void>
   onRecordSale: (input: RecordSaleInput) => Promise<void>
   onRecordRestock: (input: RecordRestockInput) => Promise<void>
+  onDeletePerfume: (perfume: Perfume) => Promise<void>
 }
 
 export function StockTab({
@@ -28,10 +30,12 @@ export function StockTab({
   onAddPerfume,
   onRecordSale,
   onRecordRestock,
+  onDeletePerfume,
 }: StockTabProps) {
   const [addOpen, setAddOpen] = useState(false)
   const [saleTarget, setSaleTarget] = useState<Perfume | null>(null)
   const [restockTarget, setRestockTarget] = useState<Perfume | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Perfume | null>(null)
 
   const soldByPerfume = useMemo(
     () => computeSoldByPerfume(transactions),
@@ -135,9 +139,21 @@ export function StockTab({
 
                 {/* Detail Parfum */}
                 <div className="flex flex-1 flex-col p-4">
-                  <h2 className="line-clamp-2 text-base font-semibold tracking-tight text-[#18181B]">
-                    {perfume.name}
-                  </h2>
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="line-clamp-2 text-base font-semibold tracking-tight text-[#18181B]">
+                      {perfume.name}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(perfume)}
+                      disabled={!canWrite}
+                      aria-label={`Hapus ${perfume.name}`}
+                      className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-[#FECACA]/80 bg-[#FEF2F2]/60 px-2.5 text-xs font-medium text-[#B91C1C] transition-colors hover:border-[#FECACA] hover:bg-[#FEF2F2] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>Hapus</span>
+                    </button>
+                  </div>
 
                   <dl className="mt-3 grid grid-cols-2 gap-3 border-t border-[#E5E5E0] pt-3 text-xs">
                     <div>
@@ -197,6 +213,11 @@ export function StockTab({
         perfume={restockTarget}
         onClose={() => setRestockTarget(null)}
         onSubmit={onRecordRestock}
+      />
+      <DeletePerfumeModal
+        perfume={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={onDeletePerfume}
       />
     </div>
   )

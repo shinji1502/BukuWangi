@@ -466,6 +466,25 @@ export function useBukuWangiData() {
     setTransactions((prev) => sortTransactions(upsertById(prev, createdTx)))
   }, [])
 
+  const deletePerfume = useCallback(async (perfume: Perfume) => {
+    if (!supabase) {
+      throw new Error('Supabase belum dikonfigurasi.')
+    }
+
+    const { error: deleteError } = await supabase
+      .from('perfumes')
+      .delete()
+      .eq('id', perfume.id)
+
+    if (deleteError) {
+      throw new Error(
+        deleteError.message ?? 'Gagal menghapus parfum dari database.',
+      )
+    }
+
+    setPerfumes((prev) => prev.filter((item) => item.id !== perfume.id))
+  }, [])
+
   return {
     perfumes,
     transactions,
@@ -477,5 +496,6 @@ export function useBukuWangiData() {
     recordSale,
     recordRestock,
     recordExpense,
+    deletePerfume,
   }
 }

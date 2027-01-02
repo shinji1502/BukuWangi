@@ -22,6 +22,7 @@ export default function App() {
     recordSale,
     recordRestock,
     recordExpense,
+    deletePerfume,
   } = useBukuWangiData()
 
   return (
@@ -81,6 +82,7 @@ export default function App() {
                 onAddPerfume={addPerfume}
                 onRecordSale={recordSale}
                 onRecordRestock={recordRestock}
+                onDeletePerfume={deletePerfume}
               />
             )}
 
